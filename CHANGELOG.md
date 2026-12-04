@@ -7,36 +7,7 @@ All notable changes to gRIP are listed here. The format follows
 Issue numbers (#NNN) refer to the original project,
 [In-line/grip](https://github.com/In-line/grip/issues).
 
-## Unreleased
-
-### Added
-
-- File transfers that run in the background (#125):
-  - `grip_body_from_file` sends a file as a request body. It is read in
-    pieces while the request is sent, so a large upload neither stalls the
-    server nor sits in memory.
-  - `grip_request_to_file` saves a successful (2xx) response body to a file
-    in the same way. It is written under a temporary name and renamed into
-    place once complete, so the file is never left half-written; a timeout,
-    cancel or error leaves the old file as it was. Other statuses leave the
-    file alone and keep the body in memory, so the handler can read the
-    server's error message.
-- Form bodies (#185): `grip_body_create_form` with
-  `grip_body_form_add_field`, sent as `application/x-www-form-urlencoded`
-  (what PHP's `$_POST` reads), or as `multipart/form-data` with
-  `.multipart = true`, which also takes files through
-  `grip_body_form_add_file` (streamed like `grip_body_from_file`). gRIP sets
-  the Content-Type header, boundary included.
-- JSON parsing that runs in the background (#124):
-  - `grip_options_parse_json` parses response bodies on a worker thread.
-    The handler's `grip_json_parse_response_body` then returns the value
-    without parsing on the server's thread: for a 1.5 MB body that call
-    drops from about 100 ms to under a microsecond.
-  - `grip_json_parse_file_async` reads and parses a JSON file on a worker
-    thread and runs a handler, which works like a request handler and can be
-    cancelled like one.
-
-## 1.0.0 - Unreleased
+## 1.0.0 - 2026-12-04
 
 The Rust core was rewritten on current libraries (Tokio 1, reqwest 0.13,
 rustls 0.23). The natives and `grip.inc` keep the same names and parameters,
@@ -90,6 +61,30 @@ as documented where 0.1.5 did not; see [Changed](#changed).
 
 ### Added
 
+- File transfers that run in the background (#125):
+  - `grip_body_from_file` sends a file as a request body. It is read in
+    pieces while the request is sent, so a large upload neither stalls the
+    server nor sits in memory.
+  - `grip_request_to_file` saves a successful (2xx) response body to a file
+    in the same way. It is written under a temporary name and renamed into
+    place once complete, so the file is never left half-written; a timeout,
+    cancel or error leaves the old file as it was. Other statuses leave the
+    file alone and keep the body in memory, so the handler can read the
+    server's error message.
+- Form bodies (#185): `grip_body_create_form` with
+  `grip_body_form_add_field`, sent as `application/x-www-form-urlencoded`
+  (what PHP's `$_POST` reads), or as `multipart/form-data` with
+  `.multipart = true`, which also takes files through
+  `grip_body_form_add_file` (streamed like `grip_body_from_file`). gRIP sets
+  the Content-Type header, boundary included.
+- JSON parsing that runs in the background (#124):
+  - `grip_options_parse_json` parses response bodies on a worker thread.
+    The handler's `grip_json_parse_response_body` then returns the value
+    without parsing on the server's thread: for a 1.5 MB body that call
+    drops from about 100 ms to under a microsecond.
+  - `grip_json_parse_file_async` reads and parses a JSON file on a worker
+    thread and runs a handler, which works like a request handler and can be
+    cancelled like one.
 - `[http]` section in `grip.ini`: `connect-timeout`, `pool-idle-timeout`,
   `proxy` (HTTP, HTTPS or SOCKS5), `user-agent` and `max-redirects` (#132).
   Without `proxy`, the `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` environment
