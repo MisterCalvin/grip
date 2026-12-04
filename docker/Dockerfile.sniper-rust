@@ -1,0 +1,33 @@
+# Linux builder for gRIP: Steam Runtime 3 "sniper" SDK (glibc 2.31, GCC 10 with
+# 32-bit multilib, Python 3.9) plus Rust and AMBuild.
+#
+# Modules built here run on any host with glibc 2.31 or newer. Rust 1.64+
+# needs glibc 2.17, which is why the old Scout (glibc 2.15) image was stuck on
+# Rust 1.63.
+#
+#   docker build -f docker/Dockerfile.sniper-rust -t grip-build docker/
+#
+# The Linux module is built in this image.
+ARG SNIPER_IMAGE=registry.gitlab.steamos.cloud/steamrt/sniper/sdk:3.0.20260805.254768@sha256:1c33c507bc75d012e77df5727f93b0d5b8c3f7c8d4142ba5f7a16882cc92e014
+FROM ${SNIPER_IMAGE}
+
+ARG RUST_VERSION=1.100.1
+ARG AMBUILD_REF=567eabd211131ef2a70a626045e0cbe9d89e3a5b
+
+ENV RUSTUP_HOME=/opt/rustup \
+    CARGO_HOME=/opt/cargo \
+    PATH=/opt/cargo/bin:$PATH
+
+RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal \
+      --default-toolchain "${RUST_VERSION}" --target i686-unknown-linux-gnu \
+      --component clippy --component rustfmt && \
+    chmod -R a+rwX /opt/rustup /opt/cargo && \
+    rustc --version
+
+RUN git clone https://github.com/alliedmodders/ambuild.git /tmp/ambuild && \
+    cd /tmp/ambuild && \
+    git checkout "${AMBUILD_REF}" && \
+    python3 setup.py -q install && \
+    cd / && rm -rf /tmp/ambuild
+
+WORKDIR /build

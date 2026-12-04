@@ -1,0 +1,255 @@
+# vim: set sts=2 ts=8 sw=2 tw=99 et ft=python :
+import os
+import subprocess
+import sys
+
+
+def env_enabled(name):
+  value = os.getenv(name, '').lower()
+  return value in ['1', 'true', 'yes', 'on']
+
+
+def detectMetamod():
+  metamod_path = builder.options.metamod_path
+  if not len(metamod_path):
+    metamod_path = os.getenv('METAMOD', '')
+
+  if len(metamod_path):
+    metamod_path = os.path.join(builder.originalCwd, metamod_path)
+    if not os.path.exists(os.path.join(metamod_path, 'metamod')):
+      raise Exception('Metamod path does not exist: {0}'.format(metamod_path))
+  else:
+    try_paths = [
+      os.path.join(builder.sourcePath, '..', 'metamod'),
+      os.path.join(builder.sourcePath, '..', 'metamod-am'),
+      os.path.join(builder.sourcePath, '..', 'metamod-hl1'),
+    ]
+    for try_path in try_paths:
+      if os.path.exists(os.path.join(try_path, 'metamod')):
+        metamod_path = os.path.normpath(try_path)
+        break
+    if not metamod_path:
+      raise Exception('Could not find the source code to Metamod! Try passing --metamod to configure.py.')
+
+  return metamod_path
+
+
+def detectHlsdk():
+  hlsdk_path = builder.options.hlsdk_path
+  if not len(hlsdk_path):
+    hlsdk_path = os.getenv('HLSDK', '')
+
+  if len(hlsdk_path):
+    hlsdk_path = os.path.join(builder.originalCwd, hlsdk_path)
+    if not os.path.exists(hlsdk_path):
+      raise Exception('HLSDK path does not exist: {0}'.format(hlsdk_path))
+  else:
+    try_paths = [
+      os.path.join(builder.sourcePath, '..', 'hlsdk'),
+    ]
+    for try_path in try_paths:
+      if os.path.exists(try_path):
+        hlsdk_path = os.path.normpath(try_path)
+        break
+    if not hlsdk_path:
+      raise Exception('Could not find the HLSDK! Try passing --hlsdk to configure.py.')
+
+  return hlsdk_path
+
+
+def build_rust_library():
+  rust_dir = os.path.join(builder.sourcePath, 'src', 'rust')
+  cargo_toml = os.path.join(rust_dir, 'Cargo.toml')
+  cargo_target_dir = os.getenv('CARGO_TARGET_DIR', os.path.join(rust_dir, 'target'))
+
+  if builder.target_platform == 'windows':
+    target = 'i686-pc-windows-msvc'
+    lib_name = 'grip_rust.lib'
+  elif builder.target_platform == 'linux':
+    target = 'i686-unknown-linux-gnu'
+    lib_name = 'libgrip_rust.a'
+  else:
+    raise Exception('Unsupported platform for Rust build: {0}'.format(builder.target_platform))
+
+  # `cargo rustc` so rustc can tell us which system libraries the static
+  # library needs (Cargo replays that note even when nothing is rebuilt).
+  cmd = [
+    'cargo', 'rustc',
+    '--manifest-path', cargo_toml,
+    '--target', target,
+    '--release',
+    '--lib',
+    '--crate-type', 'staticlib',
+    '--', '--print', 'native-static-libs',
+  ]
+
+  cargo_env = os.environ.copy()
+  if env_enabled('GRIP_RUST_DEBUG'):
+    rustflags = cargo_env.get('RUSTFLAGS', '')
+    if '-C debuginfo' not in rustflags:
+      rustflags = (rustflags + ' -C debuginfo=1').strip()
+    cargo_env['RUSTFLAGS'] = rustflags
+    cargo_env.setdefault('CARGO_PROFILE_RELEASE_DEBUG', '1')
+
+  proc = subprocess.Popen(cmd, cwd=rust_dir, env=cargo_env, stderr=subprocess.PIPE,
+                          universal_newlines=True)
+  native_libs = None
+  for line in proc.stderr:
+    sys.stderr.write(line)
+    if 'native-static-libs:' in line:
+      native_libs = line.split('native-static-libs:', 1)[1].split()
+  if proc.wait() != 0:
+    raise Exception('cargo failed with exit code {0}'.format(proc.returncode))
+  if native_libs is None:
+    raise Exception('rustc did not report the native libraries of the Rust library')
+
+  rust_lib_path = os.path.join(cargo_target_dir, target, 'release', lib_name)
+  if not os.path.exists(rust_lib_path):
+    raise FileNotFoundError('Rust library not found at expected path: {0}'.format(rust_lib_path))
+
+  return rust_lib_path, native_libs
+
+
+metamod_path = detectMetamod()
+hlsdk_path = detectHlsdk()
+
+cxx = builder.DetectCompilers()
+
+cxx.defines += [
+  'HAVE_STDINT_H',
+]
+
+if cxx.like('gcc'):
+  cxx.cflags += [
+    '-Wall',
+    '-Werror',
+    '-Wno-error=unused-result',
+    '-Wno-error=unused-variable',
+    '-Wno-unused-value',
+    '-fno-strict-aliasing',
+    '-fPIC',
+    '-m32',
+    '-std=c++11',
+  ]
+
+  cxx.cxxflags += [
+    '-std=c++11',
+    '-fno-rtti',
+  ]
+
+  cxx.linkflags += [
+    '-lpthread',
+    '-lm',
+    '-ldl',
+    '-m32',
+    '-static-libstdc++',
+    '-Wl,--version-script,{0}'.format(os.path.join(builder.sourcePath, 'src', 'version_script.lds')),
+  ]
+
+  if builder.options.opt == '1':
+    cxx.cflags += ['-O2']
+
+elif cxx.like('msvc'):
+  cxx.cflags += [
+    '/W3'
+  ]
+
+  cxx.cxxflags += [
+    '/EHsc'
+  ]
+
+  cxx.linkflags += [
+    '/MACHINE:X86',
+    '/SUBSYSTEM:WINDOWS',
+    '/EXPORT:GiveFnptrsToDll=_GiveFnptrsToDll@8,@1',
+    '/SECTION:.data,RW',
+    'kernel32.lib',
+    'ws2_32.lib',
+    'iphlpapi.lib',
+    'ntdll.lib',
+    'userenv.lib',
+    'shell32.lib',
+    'advapi32.lib',
+  ]
+
+  if builder.options.opt == '1':
+    cxx.cflags += ['/Ox']
+    cxx.linkflags += ['/OPT:ICF', '/OPT:REF']
+
+  if builder.options.debug == '1':
+    cxx.cflags += ['/MTd', '/Od', '/RTC1']
+    cxx.linkflags += ['/NODEFAULTLIB:libcmt']
+  else:
+    cxx.cflags += ['/MT']
+    cxx.linkflags += ['/NODEFAULTLIB:MSVCRT']
+
+else:
+  raise Exception('Unsupported compiler: {0}'.format(cxx.name))
+
+# Optimization
+if builder.options.opt == '1':
+  cxx.defines += ['NDEBUG']
+
+# Debugging
+if builder.options.debug == '1':
+  cxx.defines += ['DEBUG', '_DEBUG']
+
+def add_env_define(name):
+  value = os.getenv(name, '')
+  if len(value):
+    value = value.replace('\\', '\\\\').replace('"', '\\"')
+    cxx.defines += ['{0}="{1}"'.format(name, value)]
+
+for name in [
+  'CI_PROJECT_URL',
+  'CI_JOB_URL',
+  'CI_PIPELINE_URL',
+  'CI_COMMIT_SHA',
+  'CI_COMMIT_SHORT_SHA',
+  'CI_COMMIT_REF_NAME',
+  'CI_RUNNER_DESCRIPTION',
+]:
+  add_env_define(name)
+
+cxx.includes += [
+  os.path.join(metamod_path, 'metamod'),
+  os.path.join(hlsdk_path, 'common'),
+  os.path.join(hlsdk_path, 'public'),
+  os.path.join(hlsdk_path, 'engine'),
+  os.path.join(hlsdk_path, 'dlls'),
+  os.path.join(hlsdk_path, 'game_shared'),
+  os.path.join(hlsdk_path, 'pm_shared'),
+  os.path.join(builder.sourcePath, 'third_party', 'amxmodx', 'public'),
+  os.path.join(builder.sourcePath, 'third_party', 'amxmodx', 'public', 'sdk'),
+  os.path.join(builder.sourcePath, 'src', 'cpp'),
+]
+
+name = 'grip_amxx'
+if builder.target_platform == 'linux':
+  name += '_i386'
+
+binary = cxx.Library(name)
+binary.sources += [
+  os.path.join('third_party', 'amxmodx', 'public', 'sdk', 'amxxmodule.cpp'),
+  os.path.join('src', 'cpp', 'main.cpp'),
+]
+
+if builder.target_platform == 'windows':
+  binary.sources += [
+    os.path.join('src', 'version.rc')
+  ]
+
+rust_lib, rust_native_libs = build_rust_library()
+binary.compiler.linkflags += [rust_lib]
+
+rust_lib_dir = os.path.dirname(rust_lib)
+if cxx.like('msvc'):
+  binary.compiler.linkflags += ['/LIBPATH:{0}'.format(rust_lib_dir)]
+  # The C runtime is chosen above (/MT), so leave out rustc's /defaultlib entries.
+  binary.compiler.linkflags += [l for l in rust_native_libs if not l.lower().startswith('/defaultlib')]
+else:
+  binary.compiler.linkflags += ['-L{0}'.format(rust_lib_dir)]
+  # System libraries the Rust library needs; they must follow it on the link line.
+  binary.compiler.linkflags += rust_native_libs
+
+builder.Add(binary)
