@@ -106,6 +106,7 @@ fn handle(mut stream: TcpStream) {
         }
         "/missing" => (404, b"not here".to_vec()),
         "/binary" => (200, b"ok\xff".to_vec()),
+        "/json" => (200, br#"{"n":5,"list":[1,2,3]}"#.to_vec()),
         "/big" => (200, vec![b'a'; 3_000_000]),
         "/stall" => {
             // Headers and part of the body, then nothing for a while.
@@ -158,11 +159,16 @@ struct Seen {
     body: String,
     error: String,
     was_active: Cell,
+    json: Cell,
+    json_again: Cell,
+    json_error: String,
 }
 
 thread_local! {
     static SEEN: RefCell<Vec<Seen>> = const { RefCell::new(Vec::new()) };
     static ACTIVE_CHECK: RefCell<Cell> = const { RefCell::new(0) };
+    /// Makes the handler call grip_json_parse_response_body (twice).
+    static PARSE: RefCell<bool> = const { RefCell::new(false) };
 }
 
 fn read_buffer(f: impl FnOnce(*mut c_char, Cell) -> Cell) -> String {
@@ -185,6 +191,15 @@ extern "C" fn handler(_forward: Cell, user_data: Cell) {
         seen.body = read_buffer(|b, n| unsafe { grip_get_response_body_string(AMX, b, n) });
     } else {
         seen.error = read_buffer(|b, n| unsafe { grip_get_error_description(AMX, b, n) });
+    }
+    if state == 3 && PARSE.with(|p| *p.borrow()) {
+        seen.json_error = read_buffer(|b, n| {
+            seen.json = unsafe { grip_json_parse_response_body(AMX, b, n) };
+            seen.json
+        });
+        // A second call parses the body again and still works.
+        let mut err = vec![0 as c_char; 129];
+        seen.json_again = unsafe { grip_json_parse_response_body(AMX, err.as_mut_ptr(), 128) };
     }
     seen.was_active = grip_is_request_active(ACTIVE_CHECK.with(|c| *c.borrow()));
     SEEN.with(|s| s.borrow_mut().push(seen));
@@ -222,6 +237,15 @@ fn request_to_file(url: &str, file: &std::path::Path, options: Cell, user_data: 
             user_data,
         )
     }
+}
+
+fn parse_file_async(file: &std::path::Path, user_data: Cell) -> Cell {
+    let file = CString::new(file.to_str().unwrap()).unwrap();
+    unsafe { grip_json_parse_file_async(AMX, 0, file.as_ptr(), Some(handler), user_data) }
+}
+
+fn json_number(obj: Cell, key: &str) -> Cell {
+    unsafe { grip_json_object_get_number(AMX, obj, c(key).as_ptr(), false) }
 }
 
 fn part_files(dir: &std::path::Path) -> Vec<String> {
@@ -446,6 +470,56 @@ fn natives_end_to_end() {
     );
     assert_eq!(request_to_file(&format!("{base}/hello"), &dir, -1, 0), 0);
     assert_eq!(take_errors().len(), 2);
+
+    // JSON parsed on a worker thread (#124). The handler's first
+    // grip_json_parse_response_body takes the parsed value; a second one
+    // parses again.
+    let parse_opts = grip_create_default_options(AMX, -1.0);
+    assert_eq!(grip_options_parse_json(AMX, parse_opts, true), 1);
+    PARSE.with(|p| *p.borrow_mut() = true);
+    request(&format!("{base}/json"), -1, 0, parse_opts, 0);
+    let seen = pump(1);
+    assert!(seen[0].json > 0 && seen[0].json_again > 0, "{seen:?}");
+    assert_eq!(json_number(seen[0].json, "n"), 5);
+    assert_eq!(grip_json_equals(AMX, seen[0].json, seen[0].json_again), 1);
+    // A body that is not JSON: the error goes to the buffer.
+    request(&format!("{base}/hello"), -1, 0, parse_opts, 0);
+    let seen = pump(1);
+    assert_eq!(seen[0].json, 0);
+    assert!(
+        seen[0].json_error.contains("expected value"),
+        "{}",
+        seen[0].json_error
+    );
+    assert!(take_errors().is_empty());
+
+    // A JSON file parsed on a worker thread (#124).
+    let data = dir.join("data.json");
+    std::fs::write(&data, r#"{"n":7}"#).unwrap();
+    let id = parse_file_async(&data, 11);
+    assert!(id > 0);
+    assert_eq!(grip_is_request_active(id), 1);
+    let seen = pump(1);
+    assert_eq!(
+        (seen[0].user_data, seen[0].state, seen[0].status),
+        (11, 3, 0)
+    );
+    assert_eq!(json_number(seen[0].json, "n"), 7);
+    assert_eq!(seen[0].body, r#"{"n":7}"#);
+    parse_file_async(&dir.join("missing.json"), 0);
+    let seen = pump(1);
+    assert_eq!(seen[0].state, 2);
+    assert!(seen[0].error.starts_with("Can't read"), "{}", seen[0].error);
+    std::fs::write(&data, "{oops").unwrap();
+    parse_file_async(&data, 0);
+    let seen = pump(1);
+    assert_eq!((seen[0].state, seen[0].json), (3, 0));
+    assert!(seen[0].json_error.contains("key must be a string"));
+    let id = parse_file_async(&data, 0);
+    assert_eq!(grip_cancel_request(AMX, id), 1);
+    assert_eq!(pump(1)[0].state, 1);
+    PARSE.with(|p| *p.borrow_mut() = false);
+    assert!(take_errors().is_empty());
 
     // Map change: in-flight requests are dropped without running handlers,
     // and old handles stop working.

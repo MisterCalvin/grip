@@ -59,6 +59,7 @@ fn resolves_real_hosts_through_the_system_resolver() {
                 headers: Default::default(),
                 timeout: Some(Duration::from_secs(20)),
                 save_to: None,
+                parse_json: false,
             },
         );
         let start = Instant::now();

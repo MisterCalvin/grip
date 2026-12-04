@@ -225,7 +225,7 @@ http_tests()
 }
 
 
-// Files (#125). Paths are relative to the game
+// Files and background JSON (#124, #125). Paths are relative to the game
 // directory, so these also check the C++ glue's path handling.
 file_tests()
 {
@@ -241,6 +241,18 @@ file_tests()
 	delete_file("addons/amxmodx/data/grip_download.txt");
 	g_pending++;
 	grip_request_to_file(url("/hello"), Empty_GripBody, GripRequestTypeGet, "addons/amxmodx/data/grip_download.txt", "h_download");
+
+	new GripRequestOptions:opts = grip_create_default_options(5.0);
+	grip_options_parse_json(opts);
+	g_pending++;
+	grip_request(url("/echo"), Empty_GripBody, GripRequestTypeGet, "h_parsed", opts);
+	grip_destroy_options(opts);
+
+	fp = fopen("addons/amxmodx/data/grip_data.json", "wt");
+	fputs(fp, "{^"n^":7}");
+	fclose(fp);
+	g_pending++;
+	grip_json_parse_file_async("addons/amxmodx/data/grip_data.json", "h_parse_file", .userData = 3);
 }
 
 public h_upload()
@@ -261,6 +273,28 @@ public h_download()
 	check(grip_get_response_body_string(body, charsmax(body)) == 0, "a saved body is not kept in memory");
 	read_file("addons/amxmodx/data/grip_download.txt", 0, line, charsmax(line), len);
 	check(equal(line, "hello"), "download saved to the file");
+}
+
+public h_parsed()
+{
+	g_pending--;
+	new err[128], value[16];
+	new GripJSONValue:echo = grip_json_parse_response_body(err, charsmax(err));
+	check(echo != Invalid_GripJSONValue, "body parsed in the background");
+	grip_json_object_get_string(echo, "method", value, charsmax(value));
+	check(equal(value, "GET"), "background-parsed value");
+	grip_destroy_json_value(echo);
+}
+
+public h_parse_file(const userData)
+{
+	g_pending--;
+	new err[128];
+	check(grip_get_response_state() == GripResponseStateSuccessful, "file parse succeeded");
+	new GripJSONValue:data = grip_json_parse_response_body(err, charsmax(err));
+	check(data != Invalid_GripJSONValue && grip_json_object_get_number(data, "n") == 7, "file parsed in the background");
+	check(userData == 3, "file parse user data");
+	grip_destroy_json_value(data);
 }
 
 public h_get(const userData)

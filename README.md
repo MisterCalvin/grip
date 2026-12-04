@@ -58,7 +58,7 @@ public on_status()
 
 Every native is documented in `grip.inc`.
 
-Large transfers can stay off the server's thread entirely:
+Large transfers and large JSON can stay off the server's thread entirely:
 
 ```pawn
 // Save a download straight to a file (the folder must exist).
@@ -69,6 +69,17 @@ grip_request_to_file("https://example.com/maps/de_dust.bsp", Empty_GripBody,
 new GripBody:body = grip_body_from_file("addons/amxmodx/logs/error.log");
 grip_request("https://example.com/upload", body, GripRequestTypePost, "on_upload");
 grip_destroy_body(body);
+
+// Parse a big JSON response on a worker thread; the handler's
+// grip_json_parse_response_body() then returns it at once.
+new GripRequestOptions:options = grip_create_default_options();
+grip_options_parse_json(options);
+grip_request("https://example.com/api/players", Empty_GripBody,
+    GripRequestTypeGet, "on_players", options);
+grip_destroy_options(options);
+
+// Parse a big JSON file on a worker thread.
+grip_json_parse_file_async("addons/amxmodx/data/stats.json", "on_stats");
 ```
 
 ## Building

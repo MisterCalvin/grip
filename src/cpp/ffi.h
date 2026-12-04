@@ -114,6 +114,11 @@ cell grip_options_add_header(const void *amx,
                              const char *header_name,
                              const char *header_value);
 
+/// Parse response bodies of requests using these options as JSON on a worker
+/// thread. `grip_json_parse_response_body` in the handler then returns the
+/// parsed value without parsing on the server's main thread.
+cell grip_options_parse_json(const void *amx, cell options, bool enable);
+
 /// # Safety
 /// `string` must be a NUL-terminated string; `error_buffer` must hold
 /// `error_buffer_size + 1` bytes.
@@ -131,6 +136,20 @@ cell grip_json_parse_file(const void *amx,
                           const char *file,
                           char *error_buffer,
                           cell error_buffer_size);
+
+/// Reads and parses a JSON file on a worker thread, then runs `handler` like
+/// a request handler: the state is Successful when the file was read (then
+/// `grip_json_parse_response_body` returns the value, or 0 and the parse
+/// error) and Error when it could not be read. Returns a handle that works
+/// with `grip_cancel_request` and `grip_is_request_active`.
+///
+/// # Safety
+/// `file` must be a NUL-terminated string.
+cell grip_json_parse_file_async(const void *amx,
+                                cell forward,
+                                const char *file,
+                                void (*handler)(cell forward, cell user_data),
+                                cell user_data);
 
 cell grip_destroy_json_value(const void *amx, cell value);
 

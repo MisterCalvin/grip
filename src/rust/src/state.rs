@@ -67,6 +67,8 @@ pub type Printer = extern "C" fn(message: *const c_char);
 pub struct RequestOptions {
     pub headers: HeaderMap,
     pub timeout: Option<Duration>,
+    /// Parse the response body as JSON on a worker thread.
+    pub parse_json: bool,
 }
 
 pub struct PendingRequest {

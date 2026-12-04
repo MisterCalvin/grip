@@ -43,6 +43,7 @@
 //! resolv.conf parser rejected the `trust-ad` option that systemd-resolved
 //! writes, which made every request fail on modern Ubuntu and Debian hosts.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -55,6 +56,7 @@ use tokio::sync::oneshot;
 
 use crate::Cell;
 use crate::config::HttpConfig;
+use crate::json::{DetachedTree, parse_detached};
 
 /// A request body: bytes held in memory, or a file that is streamed from disk
 /// when the request is sent (so a large upload never sits in memory).
@@ -81,13 +83,21 @@ pub struct RequestSpec {
     /// Stream a successful (2xx) response body into this file instead of
     /// keeping it in memory.
     pub save_to: Option<PathBuf>,
+    /// Parse the response body as JSON on a worker thread.
+    pub parse_json: bool,
 }
+
+/// JSON parsed off the main thread, waiting for the plugin to ask for it.
+/// Taken by the first `grip_json_parse_response_body`; later calls parse the
+/// body again.
+pub type Parsed = RefCell<Option<Result<DetachedTree, String>>>;
 
 #[derive(Debug)]
 pub struct Response {
     pub status: u16,
     /// Empty when the body was saved to a file.
     pub body: Vec<u8>,
+    pub parsed: Parsed,
 }
 
 /// How a request ended. The variants map onto `GripResponseState`.
@@ -149,6 +159,32 @@ impl Engine {
     pub fn submit(&self, id: Cell, generation: u64, spec: RequestSpec) -> CancelHandle {
         let client = self.client.clone();
         self.spawn(id, generation, move |cancel| run(client, id, spec, cancel))
+    }
+
+    /// Reads a file and parses it as JSON on a worker thread. It completes
+    /// like a request whose response body is the file (status 0).
+    pub fn submit_parse_file(&self, id: Cell, generation: u64, path: PathBuf) -> CancelHandle {
+        self.spawn(id, generation, move |cancel| async move {
+            let job = tokio::task::spawn_blocking(move || {
+                let bytes = std::fs::read(&path)
+                    .map_err(|e| format!("Can't read {}: {e}", path.display()))?;
+                let parsed = parse_detached(&bytes);
+                Ok::<_, String>((bytes, parsed))
+            });
+            tokio::select! {
+                biased;
+                _ = cancel => Outcome::Cancelled,
+                result = job => match result {
+                    Ok(Ok((body, parsed))) => Outcome::Response(Response {
+                        status: 0,
+                        body,
+                        parsed: RefCell::new(Some(parsed)),
+                    }),
+                    Ok(Err(e)) => Outcome::Error(e),
+                    Err(e) => Outcome::Error(format!("gRIP internal error: {e}")),
+                },
+            }
+        })
     }
 
     /// Runs `work` on the runtime and sends its outcome to the main thread.
@@ -276,9 +312,22 @@ async fn run(
             }
             _ => response.bytes().await.map_err(describe)?.to_vec(),
         };
+        // Parsing a large body takes long enough to stall an HTTP worker, so
+        // it gets a blocking thread of its own.
+        let (body, parsed) = if spec.parse_json && !body.is_empty() {
+            tokio::task::spawn_blocking(move || {
+                let parsed = parse_detached(&body);
+                (body, Some(parsed))
+            })
+            .await
+            .map_err(|e| format!("gRIP internal error: {e}"))?
+        } else {
+            (body, None)
+        };
         Ok::<_, String>(Response {
             status: status.as_u16(),
             body,
+            parsed: RefCell::new(parsed),
         })
     };
     let timed = async move {

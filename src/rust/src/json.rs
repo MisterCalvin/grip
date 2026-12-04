@@ -185,6 +185,41 @@ pub fn parse_slice(bytes: &[u8]) -> Result<Node, serde_json::Error> {
     serde_json::from_slice::<serde_json::Value>(bytes).map(from_serde)
 }
 
+/// A tree of nodes built on a worker thread, on its way to the main thread.
+///
+/// Nodes are `Rc`, which is not `Send`: two threads touching clones of one
+/// `Rc` would race on its count. A detached tree has no such clones. It is
+/// built from scratch by [`parse_detached`], nothing else ever points into it,
+/// and the only way to reach its nodes is [`DetachedTree::into_node`], which
+/// gives up the whole tree at once. So every reference count in it is only
+/// ever touched by one thread at a time: the worker until it is sent, the
+/// main thread afterwards.
+pub struct DetachedTree(Node);
+
+// SAFETY: see the type's documentation; the tree is moved as a whole and no
+// clone of any node in it exists outside it.
+unsafe impl Send for DetachedTree {}
+
+impl DetachedTree {
+    pub fn into_node(self) -> Node {
+        self.0
+    }
+}
+
+impl std::fmt::Debug for DetachedTree {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DetachedTree")
+    }
+}
+
+/// Parses into a finished tree on the calling thread, so the thread that
+/// receives it has nothing left to do but use it.
+pub fn parse_detached(bytes: &[u8]) -> Result<DetachedTree, String> {
+    parse_slice(bytes)
+        .map(DetachedTree)
+        .map_err(|e| e.to_string())
+}
+
 /// Converts to a `serde_json::Value`. Nesting deeper than `limit` levels (the
 /// root is level 1) is an error rather than being cut off silently.
 pub fn to_serde(n: &Node, limit: usize) -> NativeResult<serde_json::Value> {
@@ -677,5 +712,16 @@ mod tests {
             serialize(&parse(r#"{"a":1}"#), true, 10).unwrap(),
             "{\n  \"a\": 1\n}"
         );
+    }
+
+    #[test]
+    fn detached_tree_moves_to_another_thread() {
+        let tree = std::thread::spawn(|| parse_detached(br#"{"a":[1,{"b":true}]}"#).unwrap())
+            .join()
+            .unwrap();
+        let root = tree.into_node();
+        let a = get_member(&root, "a", false).unwrap();
+        assert_eq!(array_len(&a).unwrap(), 2);
+        assert!(parse_detached(b"{oops").is_err());
     }
 }

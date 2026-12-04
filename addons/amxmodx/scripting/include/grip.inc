@@ -389,6 +389,26 @@ native grip_destroy_options(GripRequestOptions:options);
  */
 native grip_options_add_header(GripRequestOptions:options, const headerName[], const headerValue[]);
 
+/**
+ * Parse response bodies as JSON in the background
+ *
+ * @note        Requests made with these options parse their response body
+ *              on a worker thread before the handler runs. The handler's
+ *              first grip_json_parse_response_body() call then returns the
+ *              parsed value (or the parse error) without parsing on the
+ *              server's main thread, so large responses don't cause a hitch.
+ *              Later calls in the same handler parse the body again.
+ * @note        Only use this for responses the handler parses: the work is
+ *              done whether or not the handler asks for the value.
+ *
+ * @param options   Options to change
+ * @param enable    True to parse in the background, false to stop
+ *
+ * @return      1 on success, 0 on error
+ * @error       If the options handle is invalid
+ */
+native grip_options_parse_json(GripRequestOptions:options, bool:enable = true);
+
 
 /**
  * Create options with headers and some timeout.
@@ -415,6 +435,9 @@ stock grip_create_options(const headers[][2][], const headers_count, Float:timeo
  * Parse current response body as JSON.
  *
  * @note                        Needs to be destroyed using grip_destroy_json_value() native.
+ * @note                        With grip_options_parse_json() or in a
+ *                              grip_json_parse_file_async() handler, the first
+ *                              call returns the value parsed in the background.
  *
  * @param buffer                Output buffer to which possible error should be written
  * @param error_buffer_size     Maximum length of the buffer.
@@ -454,6 +477,31 @@ native GripJSONValue:grip_json_parse_string(const string[], error_buffer[], cons
  *                          file can't be read or is not valid JSON
  */
 native GripJSONValue:grip_json_parse_file(const file[], error_buffer[], const error_buffer_size);
+
+/**
+ * Reads and parses a JSON file in the background
+ *
+ * @note    The handler looks and works like a request handler:
+ *      public ParseHandler(const any: userData);
+ *          GripResponseStateSuccessful: the file was read. Get the value
+ *              with grip_json_parse_response_body(), which returns
+ *              Invalid_GripJSONValue and the reason if it is not valid JSON.
+ *              grip_get_response_body_string() returns the file's text and
+ *              grip_get_response_status_code() returns 0.
+ *          GripResponseStateError: the file could not be read;
+ *              grip_get_error_description() says why.
+ *          GripResponseStateCancelled: grip_cancel_request() was called.
+ * @note    As with requests, the handler does not run if the map changes
+ *          first.
+ *
+ * @param file      Path, relative to the game directory
+ * @param handler   A callback which will be called when parsing finishes
+ * @param userData  User data (can be datapack or anything)
+ *
+ * @return      Handle for grip_cancel_request() and
+ *              grip_is_request_active(), or 0 on error
+ */
+native GripRequestCancellation:grip_json_parse_file_async(const file[], const handler[], const any: userData = 0);
 
 /**
  * Checks if the first value is the same as the second one.

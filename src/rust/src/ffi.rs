@@ -381,6 +381,7 @@ unsafe fn start_request(
             headers: options.headers,
             timeout: options.timeout,
             save_to,
+            parse_json: options.parse_json,
         };
         let id = s.add_request(forward, user_data, handler);
         let generation = s.generation;
@@ -479,7 +480,17 @@ pub unsafe extern "C" fn grip_json_parse_response_body(
     error_buffer_size: Cell,
 ) -> Cell {
     native(amx, 0, || {
-        let parsed = json::parse_slice(&response_body()?).map_err(|e| e.to_string());
+        let outcome = current_outcome()?;
+        // Parsed on a worker thread (grip_options_parse_json or
+        // grip_json_parse_file_async): nothing is left to do here.
+        let ready = match &*outcome {
+            Outcome::Response(r) => r.parsed.borrow_mut().take(),
+            _ => None,
+        };
+        let parsed = match ready {
+            Some(result) => result.map(json::DetachedTree::into_node),
+            None => json::parse_slice(&response_body()?).map_err(|e| e.to_string()),
+        };
         unsafe { parse_into_handle(parsed, error_buffer, error_buffer_size) }
     })
 }
@@ -501,6 +512,7 @@ pub extern "C" fn grip_create_default_options(amx: *const c_void, timeout: f32) 
             Ok(s.options.insert(RequestOptions {
                 headers: Default::default(),
                 timeout,
+                parse_json: false,
             }))
         })
     })
@@ -550,6 +562,23 @@ pub unsafe extern "C" fn grip_options_add_header(
     })
 }
 
+/// Parse response bodies of requests using these options as JSON on a worker
+/// thread. `grip_json_parse_response_body` in the handler then returns the
+/// parsed value without parsing on the server's main thread.
+#[unsafe(no_mangle)]
+pub extern "C" fn grip_options_parse_json(amx: *const c_void, options: Cell, enable: bool) -> Cell {
+    native(amx, 0, || {
+        with_state(|s| {
+            let o = s
+                .options
+                .get_mut(options)
+                .ok_or_else(|| format!("Invalid options handle {options}"))?;
+            o.parse_json = enable;
+            Ok(1)
+        })
+    })
+}
+
 // ---------------------------------------------------------------------------
 // JSON: parsing, creation, general
 // ---------------------------------------------------------------------------
@@ -589,6 +618,42 @@ pub unsafe extern "C" fn grip_json_parse_file(
             .map_err(|e| format!("Can't read {path}: {e}"))
             .and_then(|bytes| json::parse_slice(&bytes).map_err(|e| e.to_string()));
         unsafe { parse_into_handle(parsed, error_buffer, error_buffer_size) }
+    })
+}
+
+/// Reads and parses a JSON file on a worker thread, then runs `handler` like
+/// a request handler: the state is Successful when the file was read (then
+/// `grip_json_parse_response_body` returns the value, or 0 and the parse
+/// error) and Error when it could not be read. Returns a handle that works
+/// with `grip_cancel_request` and `grip_is_request_active`.
+///
+/// # Safety
+/// `file` must be a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn grip_json_parse_file_async(
+    amx: *const c_void,
+    forward: Cell,
+    file: *const c_char,
+    handler: Option<extern "C" fn(forward: Cell, user_data: Cell)>,
+    user_data: Cell,
+) -> Cell {
+    native(amx, 0, || {
+        let handler = handler.ok_or("Handler is null")?;
+        let path = PathBuf::from(unsafe { read_str(file, "File path") }?);
+        with_state(|s| {
+            let id = s.add_request(forward, user_data, handler);
+            let generation = s.generation;
+            match state::with_engine(|e| e.submit_parse_file(id, generation, path)) {
+                Ok(cancel) => {
+                    s.set_cancel_handle(id, cancel);
+                    Ok(id)
+                }
+                Err(e) => {
+                    s.remove_request(id);
+                    Err(e)
+                }
+            }
+        })
     })
 }
 

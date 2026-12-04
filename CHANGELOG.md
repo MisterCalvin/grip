@@ -21,6 +21,14 @@ Issue numbers (#NNN) refer to the original project,
     cancel or error leaves the old file as it was. Other statuses leave the
     file alone and keep the body in memory, so the handler can read the
     server's error message.
+- JSON parsing that runs in the background (#124):
+  - `grip_options_parse_json` parses response bodies on a worker thread.
+    The handler's `grip_json_parse_response_body` then returns the value
+    without parsing on the server's thread: for a 1.5 MB body that call
+    drops from about 100 ms to under a microsecond.
+  - `grip_json_parse_file_async` reads and parses a JSON file on a worker
+    thread and runs a handler, which works like a request handler and can be
+    cancelled like one.
 
 ## 1.0.0 - Unreleased
 

@@ -167,6 +167,34 @@ cell AMX_NATIVE_CALL grip_body_from_file_amxx(AMX *amx, cell *params) {
 	return grip_body_from_file(amx, MF_BuildPathname("%s", MF_GetAmxString(amx, params[arg_file], 0, &dummy)));
 }
 
+// native grip_options_parse_json(GripRequestOptions:options, bool:enable = true);
+cell AMX_NATIVE_CALL grip_options_parse_json_amxx(AMX *amx, cell *params) {
+	enum { arg_count, arg_options, arg_enable };
+	return grip_options_parse_json(amx, params[arg_options], params[arg_enable] != 0);
+}
+
+// native GripRequestCancellation:grip_json_parse_file_async(const file[], const handler[], const any:userData = 0);
+cell AMX_NATIVE_CALL grip_json_parse_file_async_amxx(AMX *amx, cell *params) {
+	enum { arg_count, arg_file, arg_handler, arg_user_data };
+
+	const char* handler_name = MF_GetAmxString(amx, params[arg_handler], 1, &dummy);
+	const char* file = MF_BuildPathname("%s", MF_GetAmxString(amx, params[arg_file], 0, &dummy));
+	cell handler_forward = MF_RegisterSPForwardByName(amx, handler_name, FP_CELL, FP_DONE);
+	if (handler_forward < 1)
+	{
+		MF_LogError(amx, AMX_ERR_NATIVE, "Function not found: %s", handler_name);
+		return 0;
+	}
+
+	cell request = grip_json_parse_file_async(amx, handler_forward, file, request_handler, params[arg_user_data]);
+	if (request == 0)
+	{
+		MF_UnregisterSPForward(handler_forward);
+	}
+
+	return request;
+}
+
 cell AMX_NATIVE_CALL grip_cancel_request_amxx(AMX *amx, cell *params) {
 	enum { arg_count, arg_cancellation };
 	return grip_cancel_request(amx, params[arg_cancellation]);
@@ -665,6 +693,8 @@ AMX_NATIVE_INFO grip_exports[] = {
 	{"grip_request", grip_request_amxx},
 	{"grip_request_to_file", grip_request_to_file_amxx},
 	{"grip_body_from_file", grip_body_from_file_amxx},
+	{"grip_options_parse_json", grip_options_parse_json_amxx},
+	{"grip_json_parse_file_async", grip_json_parse_file_async_amxx},
 	{"grip_destroy_body", grip_destroy_body_amxx},
 	{"grip_body_from_string", grip_body_from_string_amxx},
 	{"grip_cancel_request", grip_cancel_request_amxx},
