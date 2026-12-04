@@ -49,7 +49,7 @@ use std::time::Duration;
 use reqwest::Method;
 use reqwest::header::{HeaderName, HeaderValue};
 
-use crate::http::{Body, Outcome, RequestSpec};
+use crate::http::{Body, Form, FormPart, Outcome, RequestSpec};
 use crate::json::{self, Node, Value, json_type};
 use crate::state::{self, ErrorLogger, Printer, RequestOptions, with_state};
 use crate::strings::{read_bytes, read_str, write_str};
@@ -232,6 +232,106 @@ pub unsafe extern "C" fn grip_body_from_file(amx: *const c_void, file: *const c_
             return Err(format!("{path} is not a file"));
         }
         with_state(|s| Ok(s.bodies.insert(Body::File(PathBuf::from(path)))))
+    })
+}
+
+/// An empty form body. URL-encoded unless `multipart`; only a multipart form
+/// can hold files.
+#[unsafe(no_mangle)]
+pub extern "C" fn grip_body_create_form(amx: *const c_void, multipart: bool) -> Cell {
+    native(amx, 0, || {
+        with_state(|s| {
+            Ok(s.bodies.insert(Body::Form(Form {
+                multipart,
+                parts: Vec::new(),
+            })))
+        })
+    })
+}
+
+fn with_form(body: Cell, f: impl FnOnce(&mut Form) -> NativeResult<()>) -> NativeResult<Cell> {
+    with_state(|s| match s.bodies.get_mut(body) {
+        Some(Body::Form(form)) => f(form).map(|_| 1),
+        Some(_) => Err(format!(
+            "Body {body} is not a form: create it with grip_body_create_form"
+        )),
+        None => Err(format!("Invalid body handle {body}")),
+    })
+}
+
+/// # Safety
+/// `name` and `value` must be NUL-terminated strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn grip_body_form_add_field(
+    amx: *const c_void,
+    body: Cell,
+    name: *const c_char,
+    value: *const c_char,
+) -> Cell {
+    native(amx, 0, || {
+        let name = unsafe { read_str(name, "Field name") }?;
+        let value = unsafe { read_str(value, "Field value") }?;
+        with_form(body, |form| {
+            form.parts.push(FormPart::Field { name, value });
+            Ok(())
+        })
+    })
+}
+
+/// Adds a file to a multipart form. It is read when the request is sent.
+/// An empty `filename` means the file's own name; an empty `content_type`
+/// means `application/octet-stream`.
+///
+/// # Safety
+/// `name`, `file`, `filename` and `content_type` must be NUL-terminated
+/// strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn grip_body_form_add_file(
+    amx: *const c_void,
+    body: Cell,
+    name: *const c_char,
+    file: *const c_char,
+    filename: *const c_char,
+    content_type: *const c_char,
+) -> Cell {
+    native(amx, 0, || {
+        let name = unsafe { read_str(name, "Field name") }?;
+        let path = PathBuf::from(unsafe { read_str(file, "File path") }?);
+        let mut filename = unsafe { read_str(filename, "File name") }?;
+        let mut content_type = unsafe { read_str(content_type, "Content type") }?;
+        let meta =
+            std::fs::metadata(&path).map_err(|e| format!("Can't read {}: {e}", path.display()))?;
+        if !meta.is_file() {
+            return Err(format!("{} is not a file", path.display()));
+        }
+        if filename.is_empty() {
+            filename = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+        }
+        if content_type.is_empty() {
+            content_type = "application/octet-stream".to_owned();
+        }
+        // Checked now so the mistake is reported where it was made.
+        reqwest::multipart::Part::text("")
+            .mime_str(&content_type)
+            .map_err(|_| format!("Invalid content type `{content_type}`"))?;
+        with_form(body, |form| {
+            if !form.multipart {
+                return Err(
+                    "Files need a multipart form: grip_body_create_form(.multipart = true)"
+                        .to_owned(),
+                );
+            }
+            form.parts.push(FormPart::File {
+                name,
+                path,
+                filename,
+                content_type,
+            });
+            Ok(())
+        })
     })
 }
 

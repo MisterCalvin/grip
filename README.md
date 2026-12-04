@@ -58,7 +58,7 @@ public on_status()
 
 Every native is documented in `grip.inc`.
 
-Large transfers and large JSON can stay off the server's thread entirely:
+Files, forms and large JSON:
 
 ```pawn
 // Save a download straight to a file (the folder must exist).
@@ -69,6 +69,12 @@ grip_request_to_file("https://example.com/maps/de_dust.bsp", Empty_GripBody,
 new GripBody:body = grip_body_from_file("addons/amxmodx/logs/error.log");
 grip_request("https://example.com/upload", body, GripRequestTypePost, "on_upload");
 grip_destroy_body(body);
+
+// Post a form, as an HTML form would (PHP's $_POST sees the fields).
+new GripBody:form = grip_body_create_form();
+grip_body_form_add_field(form, "email", "test@test.com");
+grip_request("https://example.com/register.php", form, GripRequestTypePost, "on_register");
+grip_destroy_body(form);
 
 // Parse a big JSON response on a worker thread; the handler's
 // grip_json_parse_response_body() then returns it at once.

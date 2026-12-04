@@ -45,6 +45,28 @@ cell grip_body_from_json(const void *amx, cell value, bool pretty, cell recursio
 /// `file` must be a NUL-terminated string.
 cell grip_body_from_file(const void *amx, const char *file);
 
+/// An empty form body. URL-encoded unless `multipart`; only a multipart form
+/// can hold files.
+cell grip_body_create_form(const void *amx, bool multipart);
+
+/// # Safety
+/// `name` and `value` must be NUL-terminated strings.
+cell grip_body_form_add_field(const void *amx, cell body, const char *name, const char *value);
+
+/// Adds a file to a multipart form. It is read when the request is sent.
+/// An empty `filename` means the file's own name; an empty `content_type`
+/// means `application/octet-stream`.
+///
+/// # Safety
+/// `name`, `file`, `filename` and `content_type` must be NUL-terminated
+/// strings.
+cell grip_body_form_add_file(const void *amx,
+                             cell body,
+                             const char *name,
+                             const char *file,
+                             const char *filename,
+                             const char *content_type);
+
 cell grip_destroy_body(const void *amx, cell body);
 
 /// Starts a request. Returns the request handle, or 0 on error (the glue then

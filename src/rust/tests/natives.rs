@@ -96,6 +96,7 @@ fn handle(mut stream: TcpStream) {
                 "x-test": header("x-test"),
                 "user-agent": header("user-agent"),
                 "content-length": header("content-length"),
+                "content-type": header("content-type"),
             })
             .to_string()
             .into_bytes(),
@@ -172,8 +173,8 @@ thread_local! {
 }
 
 fn read_buffer(f: impl FnOnce(*mut c_char, Cell) -> Cell) -> String {
-    let mut buf = vec![0 as c_char; 257];
-    f(buf.as_mut_ptr(), 256);
+    let mut buf = vec![0 as c_char; 4097];
+    f(buf.as_mut_ptr(), 4096);
     unsafe { CStr::from_ptr(buf.as_ptr()) }
         .to_string_lossy()
         .into_owned()
@@ -432,6 +433,119 @@ fn natives_end_to_end() {
     let seen = pump(1);
     assert_eq!(seen[0].state, 2);
     assert!(seen[0].error.starts_with("Can't read"), "{}", seen[0].error);
+
+    // Forms (#185). URL-encoded by default, which is what PHP's $_POST
+    // reads; a Content-Type from the options is replaced by the form's.
+    let form = grip_body_create_form(AMX, false);
+    for (k, v) in [("id", "1"), ("email", "test@test.com"), ("note", "a b&c=ü")] {
+        assert_eq!(
+            unsafe { grip_body_form_add_field(AMX, form, c(k).as_ptr(), c(v).as_ptr()) },
+            1
+        );
+    }
+    let json_type = grip_create_default_options(AMX, -1.0);
+    unsafe {
+        grip_options_add_header(
+            AMX,
+            json_type,
+            c("Content-Type").as_ptr(),
+            c("application/json").as_ptr(),
+        )
+    };
+    request(&format!("{base}/echo"), form, 1, json_type, 0);
+    let echo: serde_json::Value = serde_json::from_str(&pump(1)[0].body).unwrap();
+    assert_eq!(echo["content-type"], "application/x-www-form-urlencoded");
+    assert_eq!(
+        echo["body"],
+        "id=1&email=test%40test.com&note=a+b%26c%3D%C3%BC"
+    );
+    // Files need a multipart form.
+    assert_eq!(
+        unsafe {
+            grip_body_form_add_file(
+                AMX,
+                form,
+                c("f").as_ptr(),
+                c(up.to_str().unwrap()).as_ptr(),
+                c("").as_ptr(),
+                c("").as_ptr(),
+            )
+        },
+        0
+    );
+    assert!(take_errors()[0].contains("multipart"));
+    // Multipart: fields and a file, streamed, with a Content-Length.
+    let form = grip_body_create_form(AMX, true);
+    unsafe {
+        grip_body_form_add_field(AMX, form, c("email").as_ptr(), c("test@test.com").as_ptr());
+        assert_eq!(
+            grip_body_form_add_file(
+                AMX,
+                form,
+                c("upload").as_ptr(),
+                c(up.to_str().unwrap()).as_ptr(),
+                c("").as_ptr(),
+                c("text/plain").as_ptr(),
+            ),
+            1
+        );
+    }
+    request(&format!("{base}/echo"), form, 1, json_type, 0);
+    let echo: serde_json::Value = serde_json::from_str(&pump(1)[0].body).unwrap();
+    let ctype = echo["content-type"].as_str().unwrap();
+    assert!(
+        ctype.starts_with("multipart/form-data; boundary="),
+        "{ctype}"
+    );
+    let body = echo["body"].as_str().unwrap();
+    assert!(
+        body.contains("name=\"email\"\r\n\r\ntest@test.com\r\n"),
+        "{body}"
+    );
+    assert!(
+        body.contains("name=\"upload\"; filename=\"upload.txt\"\r\nContent-Type: text/plain\r\n\r\nfrom a file\r\n"),
+        "{body}"
+    );
+    assert_eq!(
+        echo["content-length"]
+            .as_str()
+            .unwrap()
+            .parse::<usize>()
+            .unwrap(),
+        body.len()
+    );
+    // Bad input.
+    unsafe {
+        assert_eq!(
+            grip_body_form_add_field(AMX, file_body, c("a").as_ptr(), c("b").as_ptr()),
+            0
+        );
+        assert_eq!(
+            grip_body_form_add_file(
+                AMX,
+                form,
+                c("f").as_ptr(),
+                c("/nonexistent").as_ptr(),
+                c("").as_ptr(),
+                c("").as_ptr()
+            ),
+            0
+        );
+        assert_eq!(
+            grip_body_form_add_file(
+                AMX,
+                form,
+                c("f").as_ptr(),
+                c(up.to_str().unwrap()).as_ptr(),
+                c("").as_ptr(),
+                c("not a type").as_ptr()
+            ),
+            0
+        );
+    }
+    let errors = take_errors();
+    assert_eq!(errors.len(), 3, "{errors:?}");
+    assert!(errors[0].contains("not a form"));
 
     // Download to a file (#125). A 2xx body replaces the file and is not
     // kept in memory.

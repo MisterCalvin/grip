@@ -167,6 +167,30 @@ cell AMX_NATIVE_CALL grip_body_from_file_amxx(AMX *amx, cell *params) {
 	return grip_body_from_file(amx, MF_BuildPathname("%s", MF_GetAmxString(amx, params[arg_file], 0, &dummy)));
 }
 
+// native GripBody:grip_body_create_form(bool:multipart = false);
+cell AMX_NATIVE_CALL grip_body_create_form_amxx(AMX *amx, cell *params) {
+	enum { arg_count, arg_multipart };
+	return grip_body_create_form(amx, params[arg_multipart] != 0);
+}
+
+// native grip_body_form_add_field(GripBody:body, const name[], const value[]);
+cell AMX_NATIVE_CALL grip_body_form_add_field_amxx(AMX *amx, cell *params) {
+	enum { arg_count, arg_body, arg_name, arg_value };
+	return grip_body_form_add_field(amx, params[arg_body],
+			MF_GetAmxString(amx, params[arg_name], 0, &dummy),
+			MF_GetAmxString(amx, params[arg_value], 1, &dummy));
+}
+
+// native grip_body_form_add_file(GripBody:body, const name[], const file[], const filename[] = "", const content_type[] = "");
+cell AMX_NATIVE_CALL grip_body_form_add_file_amxx(AMX *amx, cell *params) {
+	enum { arg_count, arg_body, arg_name, arg_file, arg_filename, arg_content_type };
+	const char* name = MF_GetAmxString(amx, params[arg_name], 1, &dummy);
+	const char* filename = MF_GetAmxString(amx, params[arg_filename], 2, &dummy);
+	const char* content_type = MF_GetAmxString(amx, params[arg_content_type], 3, &dummy);
+	const char* file = MF_BuildPathname("%s", MF_GetAmxString(amx, params[arg_file], 0, &dummy));
+	return grip_body_form_add_file(amx, params[arg_body], name, file, filename, content_type);
+}
+
 // native grip_options_parse_json(GripRequestOptions:options, bool:enable = true);
 cell AMX_NATIVE_CALL grip_options_parse_json_amxx(AMX *amx, cell *params) {
 	enum { arg_count, arg_options, arg_enable };
@@ -693,6 +717,9 @@ AMX_NATIVE_INFO grip_exports[] = {
 	{"grip_request", grip_request_amxx},
 	{"grip_request_to_file", grip_request_to_file_amxx},
 	{"grip_body_from_file", grip_body_from_file_amxx},
+	{"grip_body_create_form", grip_body_create_form_amxx},
+	{"grip_body_form_add_field", grip_body_form_add_field_amxx},
+	{"grip_body_form_add_file", grip_body_form_add_file_amxx},
 	{"grip_options_parse_json", grip_options_parse_json_amxx},
 	{"grip_json_parse_file_async", grip_json_parse_file_async_amxx},
 	{"grip_destroy_body", grip_destroy_body_amxx},

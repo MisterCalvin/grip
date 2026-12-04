@@ -239,6 +239,59 @@ native GripBody:grip_body_from_json(GripJSONValue:value, bool:pretty = false, re
 native GripBody:grip_body_from_file(const file[]);
 
 /**
+ * Creates an empty form body, like an HTML form's
+ *
+ * @note            Body should be destroyed with the relevant call.
+ * @note            Add fields with grip_body_form_add_field() and, for a
+ *                  multipart form, files with grip_body_form_add_file(),
+ *                  then send it with grip_request() (usually POST).
+ * @note            gRIP sets the Content-Type header for the form, replacing
+ *                  one from the request options.
+ *
+ * @param multipart False: application/x-www-form-urlencoded, what PHP's
+ *                  $_POST and most form handlers read.
+ *                  True: multipart/form-data, needed for files and by some
+ *                  upload APIs.
+ *
+ * @return          Newly created body handle
+ */
+native GripBody:grip_body_create_form(bool:multipart = false);
+
+/**
+ * Adds a text field to a form body
+ *
+ * @note            Fields are sent in the order they were added. A name can
+ *                  be added more than once.
+ *
+ * @param body      Form body from grip_body_create_form()
+ * @param name      Field name
+ * @param value     Field value
+ *
+ * @return          1 on success, 0 on error
+ * @error           If the body is not a form
+ */
+native grip_body_form_add_field(GripBody:body, const name[], const value[]);
+
+/**
+ * Adds a file to a multipart form body
+ *
+ * @note            The file is read when the request is sent, in the
+ *                  background and in pieces, like grip_body_from_file().
+ *
+ * @param body          Form body from grip_body_create_form(.multipart = true)
+ * @param name          Field name
+ * @param file          Path, relative to the game directory
+ * @param filename      File name to send; empty for the file's own name
+ * @param content_type  Content type of the file; empty for
+ *                      application/octet-stream
+ *
+ * @return          1 on success, 0 on error
+ * @error           If the body is not a multipart form, the file does not
+ *                  exist or the content type is invalid
+ */
+native grip_body_form_add_file(GripBody:body, const name[], const file[], const filename[] = "", const content_type[] = "");
+
+/**
  * Destroys body handle
  *
  * @param body      Body to be destroyed

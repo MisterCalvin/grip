@@ -31,6 +31,7 @@ class Handler(BaseHTTPRequestHandler):
                 "body": body.decode("utf-8", "replace"),
                 "x-test": self.headers.get("X-Test", ""),
                 "user-agent": self.headers.get("User-Agent", ""),
+                "content-type": self.headers.get("Content-Type", ""),
             }), "application/json")
         elif self.path == "/slow":
             time.sleep(3)

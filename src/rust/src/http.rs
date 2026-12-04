@@ -49,7 +49,7 @@ use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use reqwest::header::{CONTENT_LENGTH, HeaderMap};
+use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE, HeaderMap};
 use reqwest::{Method, Url};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::oneshot;
@@ -58,12 +58,82 @@ use crate::Cell;
 use crate::config::HttpConfig;
 use crate::json::{DetachedTree, parse_detached};
 
-/// A request body: bytes held in memory, or a file that is streamed from disk
-/// when the request is sent (so a large upload never sits in memory).
+/// A request body: bytes held in memory, a file that is streamed from disk
+/// when the request is sent (so a large upload never sits in memory), or a
+/// form.
 #[derive(Clone, Debug)]
 pub enum Body {
     Bytes(Vec<u8>),
     File(PathBuf),
+    Form(Form),
+}
+
+/// An HTML-style form. URL-encoded (`application/x-www-form-urlencoded`,
+/// what PHP's `$_POST` reads) unless `multipart`, which is
+/// `multipart/form-data` and the only kind that can carry files.
+#[derive(Clone, Debug, Default)]
+pub struct Form {
+    pub multipart: bool,
+    pub parts: Vec<FormPart>,
+}
+
+#[derive(Clone, Debug)]
+pub enum FormPart {
+    Field {
+        name: String,
+        value: String,
+    },
+    /// Streamed from disk when the request is sent.
+    File {
+        name: String,
+        path: PathBuf,
+        filename: String,
+        content_type: String,
+    },
+}
+
+impl Form {
+    fn urlencoded(&self) -> String {
+        let mut out = form_urlencoded::Serializer::new(String::new());
+        for part in &self.parts {
+            if let FormPart::Field { name, value } = part {
+                out.append_pair(name, value);
+            }
+        }
+        out.finish()
+    }
+
+    async fn multipart(self) -> Result<reqwest::multipart::Form, String> {
+        let mut form = reqwest::multipart::Form::new();
+        for part in self.parts {
+            form = match part {
+                FormPart::Field { name, value } => form.text(name, value),
+                FormPart::File {
+                    name,
+                    path,
+                    filename,
+                    content_type,
+                } => {
+                    let (body, length) = open_stream(&path).await?;
+                    let part = reqwest::multipart::Part::stream_with_length(body, length)
+                        .file_name(filename)
+                        .mime_str(&content_type)
+                        .map_err(|e| format!("Invalid content type `{content_type}`: {e}"))?;
+                    form.part(name, part)
+                }
+            };
+        }
+        Ok(form)
+    }
+}
+
+/// A file as a streaming request body, with its length.
+async fn open_stream(path: &Path) -> Result<(reqwest::Body, u64), String> {
+    let cant_read = |e: std::io::Error| format!("Can't read {}: {e}", path.display());
+    let file = tokio::fs::File::open(path).await.map_err(cant_read)?;
+    let length = file.metadata().await.map_err(cant_read)?.len();
+    let stream = tokio_util::io::ReaderStream::new(file);
+    Ok((reqwest::Body::wrap_stream(stream), length))
 }
 
 impl Body {
@@ -270,9 +340,14 @@ async fn run(
 ) -> Outcome {
     let timeout = spec.timeout;
     let request = async move {
+        let mut headers = spec.headers;
+        if matches!(spec.body, Body::Form(_)) {
+            // The form sets its own; a multipart one must name its boundary.
+            headers.remove(CONTENT_TYPE);
+        }
         let mut builder = client
             .request(spec.method.clone(), spec.url)
-            .headers(spec.headers);
+            .headers(headers);
         // Only send a body when there is one. An empty POST or PUT still says
         // `Content-Length: 0` (hyper leaves it out, and some servers answer
         // 411 Length Required); a GET says nothing, as `Content-Length: 0` on
@@ -284,18 +359,20 @@ async fn run(
             }
             Body::Bytes(_) => false,
             Body::File(path) => {
-                let file = tokio::fs::File::open(&path)
-                    .await
-                    .map_err(|e| format!("Can't read {}: {e}", path.display()))?;
-                let length = file
-                    .metadata()
-                    .await
-                    .map_err(|e| format!("Can't read {}: {e}", path.display()))?
-                    .len();
-                let stream = tokio_util::io::ReaderStream::new(file);
+                let (body, length) = open_stream(&path).await?;
+                builder = builder.header(CONTENT_LENGTH, length).body(body);
+                true
+            }
+            Body::Form(form) if form.multipart => {
+                // Every part's length is known, so reqwest sends a
+                // Content-Length rather than a chunked body.
+                builder = builder.multipart(form.multipart().await?);
+                true
+            }
+            Body::Form(form) => {
                 builder = builder
-                    .header(CONTENT_LENGTH, length)
-                    .body(reqwest::Body::wrap_stream(stream));
+                    .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(form.urlencoded());
                 true
             }
         };

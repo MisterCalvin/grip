@@ -238,6 +238,21 @@ file_tests()
 	grip_request(url("/echo"), body, GripRequestTypePost, "h_upload");
 	grip_destroy_body(body);
 
+	// Forms (#185).
+	new GripBody:form = grip_body_create_form();
+	grip_body_form_add_field(form, "email", "test@test.com");
+	grip_body_form_add_field(form, "note", "a b");
+	g_pending++;
+	grip_request(url("/echo"), form, GripRequestTypePost, "h_form");
+	grip_destroy_body(form);
+
+	form = grip_body_create_form(.multipart = true);
+	grip_body_form_add_field(form, "email", "test@test.com");
+	check(grip_body_form_add_file(form, "upload", "addons/amxmodx/data/grip_upload.txt") == 1, "form file");
+	g_pending++;
+	grip_request(url("/echo"), form, GripRequestTypePost, "h_multipart");
+	grip_destroy_body(form);
+
 	delete_file("addons/amxmodx/data/grip_download.txt");
 	g_pending++;
 	grip_request_to_file(url("/hello"), Empty_GripBody, GripRequestTypeGet, "addons/amxmodx/data/grip_download.txt", "h_download");
@@ -262,6 +277,31 @@ public h_upload()
 	new GripJSONValue:echo = grip_json_parse_response_body(err, charsmax(err));
 	grip_json_object_get_string(echo, "body", value, charsmax(value));
 	check(equal(value, "file body"), "file body was uploaded");
+	grip_destroy_json_value(echo);
+}
+
+public h_form()
+{
+	g_pending--;
+	new err[128], value[128];
+	new GripJSONValue:echo = grip_json_parse_response_body(err, charsmax(err));
+	grip_json_object_get_string(echo, "content-type", value, charsmax(value));
+	check(equal(value, "application/x-www-form-urlencoded"), "form content type");
+	grip_json_object_get_string(echo, "body", value, charsmax(value));
+	check(equal(value, "email=test%40test.com&note=a+b"), "form body");
+	grip_destroy_json_value(echo);
+}
+
+public h_multipart()
+{
+	g_pending--;
+	new err[128], value[512];
+	new GripJSONValue:echo = grip_json_parse_response_body(err, charsmax(err));
+	grip_json_object_get_string(echo, "content-type", value, charsmax(value));
+	check(equal(value, "multipart/form-data; boundary=", 30), "multipart content type");
+	grip_json_object_get_string(echo, "body", value, charsmax(value));
+	check(contain(value, "filename=^"grip_upload.txt^"") != -1 && contain(value, "file body") != -1, "multipart file part");
+	check(contain(value, "test@test.com") != -1, "multipart field");
 	grip_destroy_json_value(echo);
 }
 
