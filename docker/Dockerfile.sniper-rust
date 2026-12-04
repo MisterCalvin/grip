@@ -7,7 +7,7 @@
 #
 #   docker build -f docker/Dockerfile.sniper-rust -t grip-build docker/
 #
-# The Linux module is built in this image.
+# The Linux module is built in this image, locally and in GitHub Actions.
 ARG SNIPER_IMAGE=registry.gitlab.steamos.cloud/steamrt/sniper/sdk:3.0.20260805.254768@sha256:1c33c507bc75d012e77df5727f93b0d5b8c3f7c8d4142ba5f7a16882cc92e014
 FROM ${SNIPER_IMAGE}
 

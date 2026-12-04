@@ -16,7 +16,9 @@ libraries and fixed long-standing bugs; see [CHANGELOG.md](CHANGELOG.md).
 
 ## Installation
 
-Copy `addons/amxmodx/` into the game directory: the module
+Download `grip-<version>-linux.zip` or `grip-<version>-windows.zip` from
+[Releases](https://github.com/MisterCalvin/grip/releases) and copy its
+`addons/amxmodx/` into the game directory: the module
 (`modules/grip_amxx_i386.so` or `modules/grip_amxx.dll`), `configs/grip.ini`
 and `scripting/include/grip.inc`. Plugins load the module themselves through
 `#pragma reqlib grip`; it does not need a line in `modules.ini`.
@@ -112,6 +114,11 @@ regenerates `src/cpp/ffi.h` from the Rust code; commit it when it changes.
 
 gRIP needs Rust 1.85 or newer (`rust-version` in `src/rust/Cargo.toml`). It
 does not pin a toolchain; the build image chooses the Rust release.
+
+GitHub Actions (`.github/workflows/build.yml`) builds both platforms on
+every push and pull request and keeps the result as a run artifact. Pushing
+a `vX.Y.Z` tag that matches `src/rust/Cargo.toml` also publishes a release,
+with the tag's `CHANGELOG.md` section as its text.
 
 **Windows:** the same `configure.py` and `ambuild` commands in a Visual
 Studio 2022 x86 developer shell, with Python, AMBuild, Rust and the
