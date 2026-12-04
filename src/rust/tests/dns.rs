@@ -34,7 +34,7 @@
 //! ideally with a systemd-style resolv.conf mounted over /etc/resolv.conf.
 
 use grip_rust::config::Config;
-use grip_rust::http::{Engine, Outcome, RequestSpec};
+use grip_rust::http::{Body, Engine, Outcome, RequestSpec};
 use std::time::{Duration, Instant};
 
 #[test]
@@ -55,9 +55,10 @@ fn resolves_real_hosts_through_the_system_resolver() {
             RequestSpec {
                 method: reqwest::Method::GET,
                 url: url.parse().unwrap(),
-                body: Vec::new(),
+                body: Body::empty(),
                 headers: Default::default(),
                 timeout: Some(Duration::from_secs(20)),
+                save_to: None,
             },
         );
         let start = Instant::now();

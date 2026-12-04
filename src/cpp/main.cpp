@@ -137,6 +137,36 @@ cell AMX_NATIVE_CALL grip_request_amxx(AMX *amx, cell *params) {
 	return request;
 }
 
+// native GripRequestCancellation:grip_request_to_file(const uri[], GripBody:body, GripRequestType:type, const file[], const handler[], GripRequestOptions:options = Empty_GripRequestOptions, const any:userData = 0);
+cell AMX_NATIVE_CALL grip_request_to_file_amxx(AMX *amx, cell *params) {
+	enum { arg_count, arg_uri, arg_body_handle, arg_type, arg_file, arg_handler, arg_options, arg_user_data };
+
+	const char* uri = MF_GetAmxString(amx, params[arg_uri], 2, &dummy);
+	const char* handler_name = MF_GetAmxString(amx, params[arg_handler], 1, &dummy);
+	// Relative to the game folder, like the other file natives.
+	const char* file = MF_BuildPathname("%s", MF_GetAmxString(amx, params[arg_file], 0, &dummy));
+	cell handler_forward = MF_RegisterSPForwardByName(amx, handler_name, FP_CELL, FP_DONE);
+	if (handler_forward < 1)
+	{
+		MF_LogError(amx, AMX_ERR_NATIVE, "Function not found: %s", handler_name);
+		return 0;
+	}
+
+	cell request = grip_request_to_file(amx, handler_forward, uri, params[arg_body_handle], params[arg_type], file, request_handler, params[arg_options], params[arg_user_data]);
+	if (request == 0)
+	{
+		MF_UnregisterSPForward(handler_forward);
+	}
+
+	return request;
+}
+
+// native GripBody:grip_body_from_file(const file[]);
+cell AMX_NATIVE_CALL grip_body_from_file_amxx(AMX *amx, cell *params) {
+	enum { arg_count, arg_file };
+	return grip_body_from_file(amx, MF_BuildPathname("%s", MF_GetAmxString(amx, params[arg_file], 0, &dummy)));
+}
+
 cell AMX_NATIVE_CALL grip_cancel_request_amxx(AMX *amx, cell *params) {
 	enum { arg_count, arg_cancellation };
 	return grip_cancel_request(amx, params[arg_cancellation]);
@@ -633,6 +663,8 @@ cell AMX_NATIVE_CALL grip_body_from_json_amxx(AMX *amx, cell *params) {
 
 AMX_NATIVE_INFO grip_exports[] = {
 	{"grip_request", grip_request_amxx},
+	{"grip_request_to_file", grip_request_to_file_amxx},
+	{"grip_body_from_file", grip_body_from_file_amxx},
 	{"grip_destroy_body", grip_destroy_body_amxx},
 	{"grip_body_from_string", grip_body_from_string_amxx},
 	{"grip_cancel_request", grip_cancel_request_amxx},

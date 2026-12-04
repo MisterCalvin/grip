@@ -43,30 +43,50 @@
 //! resolv.conf parser rejected the `trust-ad` option that systemd-resolved
 //! writes, which made every request fail on modern Ubuntu and Debian hosts.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use reqwest::header::HeaderMap;
+use reqwest::header::{CONTENT_LENGTH, HeaderMap};
 use reqwest::{Method, Url};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::oneshot;
 
 use crate::Cell;
 use crate::config::HttpConfig;
+
+/// A request body: bytes held in memory, or a file that is streamed from disk
+/// when the request is sent (so a large upload never sits in memory).
+#[derive(Clone, Debug)]
+pub enum Body {
+    Bytes(Vec<u8>),
+    File(PathBuf),
+}
+
+impl Body {
+    pub fn empty() -> Body {
+        Body::Bytes(Vec::new())
+    }
+}
 
 /// What a plugin asked for.
 #[derive(Clone, Debug)]
 pub struct RequestSpec {
     pub method: Method,
     pub url: Url,
-    pub body: Vec<u8>,
+    pub body: Body,
     pub headers: HeaderMap,
     pub timeout: Option<Duration>,
+    /// Stream a successful (2xx) response body into this file instead of
+    /// keeping it in memory.
+    pub save_to: Option<PathBuf>,
 }
 
 #[derive(Debug)]
 pub struct Response {
     pub status: u16,
+    /// Empty when the body was saved to a file.
     pub body: Vec<u8>,
 }
 
@@ -127,11 +147,21 @@ impl Engine {
     }
 
     pub fn submit(&self, id: Cell, generation: u64, spec: RequestSpec) -> CancelHandle {
-        let (cancel_tx, cancel_rx) = oneshot::channel();
         let client = self.client.clone();
+        self.spawn(id, generation, move |cancel| run(client, id, spec, cancel))
+    }
+
+    /// Runs `work` on the runtime and sends its outcome to the main thread.
+    fn spawn<F, Fut>(&self, id: Cell, generation: u64, work: F) -> CancelHandle
+    where
+        F: FnOnce(oneshot::Receiver<()>) -> Fut,
+        Fut: std::future::Future<Output = Outcome> + Send + 'static,
+    {
+        let (cancel_tx, cancel_rx) = oneshot::channel();
         let tx = self.tx.clone();
+        let work = work(cancel_rx);
         self.runtime.spawn(async move {
-            let outcome = run(client, spec, cancel_rx).await;
+            let outcome = work.await;
             // The receiver only goes away when the engine shuts down.
             let _ = tx.send(Completion {
                 id,
@@ -152,25 +182,104 @@ impl Engine {
     }
 }
 
-async fn run(client: reqwest::Client, spec: RequestSpec, cancel: oneshot::Receiver<()>) -> Outcome {
+/// Deletes a partly written download unless it was completed. Runs when the
+/// request future is dropped too, so a cancel or timeout leaves nothing behind.
+struct PartFile {
+    path: PathBuf,
+    keep: bool,
+}
+
+impl Drop for PartFile {
+    fn drop(&mut self) {
+        if !self.keep {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// `maps/de_dust.bsp` -> `maps/de_dust.bsp.grip-12.part`, next to the target
+/// so the final rename never crosses file systems.
+fn part_path(dest: &Path, id: Cell) -> PathBuf {
+    let mut name = dest.as_os_str().to_owned();
+    name.push(format!(".grip-{id}.part"));
+    PathBuf::from(name)
+}
+
+/// Streams the body into `dest` through a temporary file, then renames it
+/// over `dest`: the target is either untouched or complete.
+async fn save_body(mut response: reqwest::Response, dest: &Path, id: Cell) -> Result<(), String> {
+    let mut part = PartFile {
+        path: part_path(dest, id),
+        keep: false,
+    };
+    let io = |e: std::io::Error| format!("Can't write {}: {e}", part.path.display());
+    let mut file = tokio::fs::File::create(&part.path).await.map_err(io)?;
+    while let Some(chunk) = response.chunk().await.map_err(describe)? {
+        file.write_all(&chunk).await.map_err(io)?;
+    }
+    file.flush().await.map_err(io)?;
+    drop(file);
+    tokio::fs::rename(&part.path, dest)
+        .await
+        .map_err(|e| format!("Can't replace {}: {e}", dest.display()))?;
+    part.keep = true;
+    Ok(())
+}
+
+async fn run(
+    client: reqwest::Client,
+    id: Cell,
+    spec: RequestSpec,
+    cancel: oneshot::Receiver<()>,
+) -> Outcome {
     let timeout = spec.timeout;
     let request = async move {
+        let mut builder = client
+            .request(spec.method.clone(), spec.url)
+            .headers(spec.headers);
         // Only send a body when there is one. An empty POST or PUT still says
         // `Content-Length: 0` (hyper leaves it out, and some servers answer
         // 411 Length Required); a GET says nothing, as `Content-Length: 0` on
         // a GET upsets other servers.
-        let mut builder = client
-            .request(spec.method.clone(), spec.url)
-            .headers(spec.headers);
-        if !spec.body.is_empty() {
-            builder = builder.body(spec.body);
-        } else if matches!(spec.method, Method::POST | Method::PUT) {
-            builder = builder.header(reqwest::header::CONTENT_LENGTH, "0");
+        let has_body = match spec.body {
+            Body::Bytes(bytes) if !bytes.is_empty() => {
+                builder = builder.body(bytes);
+                true
+            }
+            Body::Bytes(_) => false,
+            Body::File(path) => {
+                let file = tokio::fs::File::open(&path)
+                    .await
+                    .map_err(|e| format!("Can't read {}: {e}", path.display()))?;
+                let length = file
+                    .metadata()
+                    .await
+                    .map_err(|e| format!("Can't read {}: {e}", path.display()))?
+                    .len();
+                let stream = tokio_util::io::ReaderStream::new(file);
+                builder = builder
+                    .header(CONTENT_LENGTH, length)
+                    .body(reqwest::Body::wrap_stream(stream));
+                true
+            }
+        };
+        if !has_body && matches!(spec.method, Method::POST | Method::PUT) {
+            builder = builder.header(CONTENT_LENGTH, "0");
         }
+
         let response = builder.send().await.map_err(describe)?;
-        let status = response.status().as_u16();
-        let body = response.bytes().await.map_err(describe)?.to_vec();
-        Ok::<_, String>(Response { status, body })
+        let status = response.status();
+        let body = match &spec.save_to {
+            Some(dest) if status.is_success() => {
+                save_body(response, dest, id).await?;
+                Vec::new()
+            }
+            _ => response.bytes().await.map_err(describe)?.to_vec(),
+        };
+        Ok::<_, String>(Response {
+            status: status.as_u16(),
+            body,
+        })
     };
     let timed = async move {
         let result = match timeout {

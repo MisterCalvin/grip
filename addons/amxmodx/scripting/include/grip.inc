@@ -220,6 +220,25 @@ native GripBody:grip_body_from_string(str[]);
 native GripBody:grip_body_from_json(GripJSONValue:value, bool:pretty = false, recursion_limit = 100);
 
 /**
+ * Creates new body handle that sends a file
+ *
+ * @note            Body should be destroyed with the relevant call.
+ * @note            The file is read when the request is sent, in the
+ *                  background and in pieces, so a large file neither stalls
+ *                  the server nor sits in memory. Whatever the file holds at
+ *                  that moment is sent. If it is gone or unreadable by then,
+ *                  the request ends with GripResponseStateError.
+ * @note            Set the Content-Type header yourself if the server needs
+ *                  one (for example application/octet-stream).
+ *
+ * @param file      Path, relative to the game directory
+ *
+ * @return          Newly created body handle
+ * @error           If the file does not exist or is not a regular file
+ */
+native GripBody:grip_body_from_file(const file[]);
+
+/**
  * Destroys body handle
  *
  * @param body      Body to be destroyed
@@ -250,6 +269,40 @@ native grip_destroy_body(GripBody:body);
  * @return      Cancellation handle.
  */
 native GripRequestCancellation:grip_request(const uri[], GripBody:body, GripRequestType:type, const handler[], GripRequestOptions:options = Empty_GripRequestOptions, const any: userData = 0);
+
+/**
+ * Starts a request whose response body is saved to a file
+ *
+ * @note    Works like grip_request(), with the same handler, except for
+ *          where a successful response body goes. It is written in the
+ *          background, in pieces, so a large download neither stalls the
+ *          server nor sits in memory.
+ * @note    A 2xx response is written to a temporary file next to the
+ *          target (<file>.grip-<n>.part) and renamed over the target once
+ *          complete, so the target is never left half-written. In the
+ *          handler the response body is then empty.
+ * @note    Any other status (404, 500, ...) leaves the file alone. That
+ *          body is kept in memory, so grip_get_response_body_string() shows
+ *          what the server said.
+ * @note    On an error, a timeout or a cancel the file is left alone and
+ *          the temporary file is removed.
+ * @note    The options' timeout covers the whole download: allow for the
+ *          size of the file.
+ *
+ * @param uri       Request URI (http:// or https://).
+ * @param body      Request body, or Empty_GripBody
+ * @param type      Request type
+ * @param file      Path to save to, relative to the game directory. The
+ *                  folder must exist; an existing file is replaced.
+ * @param handler   A callback which will be called when request finishes execution
+ * @param options   Request options containing HTTP headers, timeout and so on..
+ * @param userData  User data (can be datapack or anything)
+ *
+ * @return      Cancellation handle, or 0 on error
+ * @error       Same as grip_request(), or if the folder does not exist or
+ *              the path is a folder
+ */
+native GripRequestCancellation:grip_request_to_file(const uri[], GripBody:body, GripRequestType:type, const file[], const handler[], GripRequestOptions:options = Empty_GripRequestOptions, const any: userData = 0);
 
 /**
  * Cancel sending of the request and receiving of response.

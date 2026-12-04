@@ -213,6 +213,8 @@ http_tests()
 		grip_request(url("/hello"), Empty_GripBody, GripRequestTypeGet, "h_burst", .userData = i);
 	}
 
+	file_tests();
+
 	new net[4];
 	get_localinfo("grip_test_net", net, charsmax(net));
 	if (net[0] == '1') {
@@ -220,6 +222,45 @@ http_tests()
 		g_pending++;
 		grip_request("https://example.com/", Empty_GripBody, GripRequestTypeGet, "h_internet");
 	}
+}
+
+
+// Files (#125). Paths are relative to the game
+// directory, so these also check the C++ glue's path handling.
+file_tests()
+{
+	new fp = fopen("addons/amxmodx/data/grip_upload.txt", "wt");
+	fputs(fp, "file body");
+	fclose(fp);
+	new GripBody:body = grip_body_from_file("addons/amxmodx/data/grip_upload.txt");
+	check(body != Invalid_GripBody, "body from file");
+	g_pending++;
+	grip_request(url("/echo"), body, GripRequestTypePost, "h_upload");
+	grip_destroy_body(body);
+
+	delete_file("addons/amxmodx/data/grip_download.txt");
+	g_pending++;
+	grip_request_to_file(url("/hello"), Empty_GripBody, GripRequestTypeGet, "addons/amxmodx/data/grip_download.txt", "h_download");
+}
+
+public h_upload()
+{
+	g_pending--;
+	new err[128], value[64];
+	new GripJSONValue:echo = grip_json_parse_response_body(err, charsmax(err));
+	grip_json_object_get_string(echo, "body", value, charsmax(value));
+	check(equal(value, "file body"), "file body was uploaded");
+	grip_destroy_json_value(echo);
+}
+
+public h_download()
+{
+	g_pending--;
+	new body[16], line[16], len;
+	check(grip_get_response_status_code() == 200, "download status 200");
+	check(grip_get_response_body_string(body, charsmax(body)) == 0, "a saved body is not kept in memory");
+	read_file("addons/amxmodx/data/grip_download.txt", 0, line, charsmax(line), len);
+	check(equal(line, "hello"), "download saved to the file");
 }
 
 public h_get(const userData)

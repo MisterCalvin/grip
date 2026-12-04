@@ -7,6 +7,21 @@ All notable changes to gRIP are listed here. The format follows
 Issue numbers (#NNN) refer to the original project,
 [In-line/grip](https://github.com/In-line/grip/issues).
 
+## Unreleased
+
+### Added
+
+- File transfers that run in the background (#125):
+  - `grip_body_from_file` sends a file as a request body. It is read in
+    pieces while the request is sent, so a large upload neither stalls the
+    server nor sits in memory.
+  - `grip_request_to_file` saves a successful (2xx) response body to a file
+    in the same way. It is written under a temporary name and renamed into
+    place once complete, so the file is never left half-written; a timeout,
+    cancel or error leaves the old file as it was. Other statuses leave the
+    file alone and keep the body in memory, so the handler can read the
+    server's error message.
+
 ## 1.0.0 - Unreleased
 
 The Rust core was rewritten on current libraries (Tokio 1, reqwest 0.13,

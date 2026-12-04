@@ -106,6 +106,18 @@ fn handle(mut stream: TcpStream) {
         }
         "/missing" => (404, b"not here".to_vec()),
         "/binary" => (200, b"ok\xff".to_vec()),
+        "/big" => (200, vec![b'a'; 3_000_000]),
+        "/stall" => {
+            // Headers and part of the body, then nothing for a while.
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 X\r\nContent-Length: 100000\r\nConnection: close\r\n\r\n"
+            );
+            let _ = stream.write_all(&[b'x'; 1000]);
+            let _ = stream.flush();
+            thread::sleep(Duration::from_secs(3));
+            return;
+        }
         _ => (500, Vec::new()),
     };
     let _ = write!(
@@ -192,6 +204,33 @@ fn request(url: &str, body: Cell, kind: Cell, options: Cell, user_data: Cell) ->
             user_data,
         )
     }
+}
+
+fn request_to_file(url: &str, file: &std::path::Path, options: Cell, user_data: Cell) -> Cell {
+    let url = CString::new(url).unwrap();
+    let file = CString::new(file.to_str().unwrap()).unwrap();
+    unsafe {
+        grip_request_to_file(
+            AMX,
+            0,
+            url.as_ptr(),
+            -1,
+            0,
+            file.as_ptr(),
+            Some(handler),
+            options,
+            user_data,
+        )
+    }
+}
+
+fn part_files(dir: &std::path::Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".part"))
+        .collect()
 }
 
 /// Runs frames until `n` handlers have run (or 10 s pass).
@@ -341,6 +380,72 @@ fn natives_end_to_end() {
         "no response outside a handler"
     );
     assert_eq!(take_errors().len(), 1);
+
+    // Upload from a file (#125): streamed, with a Content-Length.
+    let up = dir.join("upload.txt");
+    std::fs::write(&up, "from a file").unwrap();
+    let file_body = unsafe { grip_body_from_file(AMX, c(up.to_str().unwrap()).as_ptr()) };
+    assert!(file_body > 0);
+    request(&format!("{base}/echo"), file_body, 1, -1, 0);
+    let echo: serde_json::Value = serde_json::from_str(&pump(1)[0].body).unwrap();
+    assert_eq!(echo["body"], "from a file");
+    assert_eq!(echo["content-length"], "11");
+    assert_eq!(
+        unsafe { grip_body_from_file(AMX, c("/nonexistent").as_ptr()) },
+        0
+    );
+    assert_eq!(
+        unsafe { grip_body_from_file(AMX, c(dir.to_str().unwrap()).as_ptr()) },
+        0
+    );
+    assert_eq!(take_errors().len(), 2);
+    // A file that disappears before the request runs fails the request.
+    let gone = dir.join("gone.txt");
+    std::fs::write(&gone, "x").unwrap();
+    let gone_body = unsafe { grip_body_from_file(AMX, c(gone.to_str().unwrap()).as_ptr()) };
+    std::fs::remove_file(&gone).unwrap();
+    request(&format!("{base}/echo"), gone_body, 1, -1, 0);
+    let seen = pump(1);
+    assert_eq!(seen[0].state, 2);
+    assert!(seen[0].error.starts_with("Can't read"), "{}", seen[0].error);
+
+    // Download to a file (#125). A 2xx body replaces the file and is not
+    // kept in memory.
+    let dl = dir.join("dl.txt");
+    std::fs::write(&dl, "old").unwrap();
+    assert!(request_to_file(&format!("{base}/hello"), &dl, -1, 1) > 0);
+    let seen = pump(1);
+    assert_eq!((seen[0].state, seen[0].status), (3, 200));
+    assert_eq!(seen[0].body, "");
+    assert_eq!(std::fs::read_to_string(&dl).unwrap(), "hello");
+    // Other statuses leave the file alone; the body is there to read.
+    request_to_file(&format!("{base}/missing"), &dl, -1, 2);
+    let seen = pump(1);
+    assert_eq!((seen[0].status, seen[0].body.as_str()), (404, "not here"));
+    assert_eq!(std::fs::read_to_string(&dl).unwrap(), "hello");
+    // A large body.
+    let big = dir.join("big.bin");
+    request_to_file(&format!("{base}/big"), &big, -1, 3);
+    assert_eq!(pump(1)[0].state, 3);
+    assert_eq!(std::fs::metadata(&big).unwrap().len(), 3_000_000);
+    // A timeout or cancel halfway through the body leaves the target as it
+    // was and no temporary file behind.
+    request_to_file(&format!("{base}/stall"), &dl, short, 4);
+    assert_eq!(pump(1)[0].state, 4);
+    let id = request_to_file(&format!("{base}/stall"), &dl, -1, 5);
+    thread::sleep(Duration::from_millis(300));
+    grip_cancel_request(AMX, id);
+    assert_eq!(pump(1)[0].state, 1);
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(std::fs::read_to_string(&dl).unwrap(), "hello");
+    assert!(part_files(&dir).is_empty(), "{:?}", part_files(&dir));
+    // Bad targets are native errors.
+    assert_eq!(
+        request_to_file(&format!("{base}/hello"), &dir.join("no/such/dir/f"), -1, 0),
+        0
+    );
+    assert_eq!(request_to_file(&format!("{base}/hello"), &dir, -1, 0), 0);
+    assert_eq!(take_errors().len(), 2);
 
     // Map change: in-flight requests are dropped without running handlers,
     // and old handles stop working.

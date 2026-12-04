@@ -58,6 +58,19 @@ public on_status()
 
 Every native is documented in `grip.inc`.
 
+Large transfers can stay off the server's thread entirely:
+
+```pawn
+// Save a download straight to a file (the folder must exist).
+grip_request_to_file("https://example.com/maps/de_dust.bsp", Empty_GripBody,
+    GripRequestTypeGet, "maps/de_dust.bsp", "on_download");
+
+// Upload a file.
+new GripBody:body = grip_body_from_file("addons/amxmodx/logs/error.log");
+grip_request("https://example.com/upload", body, GripRequestTypePost, "on_upload");
+grip_destroy_body(body);
+```
+
 ## Building
 
 **Linux:** build the Steam Runtime 3 "sniper" image from

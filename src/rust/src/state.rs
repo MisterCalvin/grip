@@ -52,7 +52,7 @@ use reqwest::header::HeaderMap;
 
 use crate::config::{Config, QueueConfig};
 use crate::handles::HandleTable;
-use crate::http::{CancelHandle, Completion, Engine, Outcome};
+use crate::http::{Body, CancelHandle, Completion, Engine, Outcome};
 use crate::json::Node;
 use crate::{Cell, NativeResult};
 
@@ -86,7 +86,7 @@ pub struct State {
     /// False between map end (`grip_deinit`) and the next `grip_init`.
     pub active: bool,
     pub queue: QueueConfig,
-    pub bodies: HandleTable<Vec<u8>>,
+    pub bodies: HandleTable<Body>,
     pub options: HandleTable<RequestOptions>,
     pub json: HandleTable<Node>,
     requests: HandleTable<PendingRequest>,

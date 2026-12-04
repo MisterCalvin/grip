@@ -37,6 +37,14 @@ cell grip_body_from_string(const void *amx, const char *str);
 
 cell grip_body_from_json(const void *amx, cell value, bool pretty, cell recursion_limit_);
 
+/// A body read from a file when the request is sent, streamed rather than
+/// loaded into memory. The file must exist now; if it is gone or unreadable
+/// by the time the request runs, the request fails with that error.
+///
+/// # Safety
+/// `file` must be a NUL-terminated string.
+cell grip_body_from_file(const void *amx, const char *file);
+
 cell grip_destroy_body(const void *amx, cell body);
 
 /// Starts a request. Returns the request handle, or 0 on error (the glue then
@@ -52,6 +60,24 @@ cell grip_request(const void *amx,
                   void (*handler)(cell forward, cell user_data),
                   cell options,
                   cell user_data);
+
+/// Like [`grip_request`], but a successful (2xx) response body is streamed
+/// into `file` instead of being kept in memory. The file is written under a
+/// temporary name next to it and renamed into place once complete, so it is
+/// never left half-written. Other statuses leave the file alone and keep the
+/// body in memory, so the handler can read the server's error message.
+///
+/// # Safety
+/// `uri` and `file` must be NUL-terminated strings.
+cell grip_request_to_file(const void *amx,
+                          cell forward,
+                          const char *uri,
+                          cell body,
+                          cell request_type,
+                          const char *file,
+                          void (*handler)(cell forward, cell user_data),
+                          cell options,
+                          cell user_data);
 
 cell grip_cancel_request(const void *amx, cell request);
 

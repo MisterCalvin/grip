@@ -43,12 +43,13 @@
 
 use std::ffi::{c_char, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use reqwest::Method;
 use reqwest::header::{HeaderName, HeaderValue};
 
-use crate::http::{Outcome, RequestSpec};
+use crate::http::{Body, Outcome, RequestSpec};
 use crate::json::{self, Node, Value, json_type};
 use crate::state::{self, ErrorLogger, Printer, RequestOptions, with_state};
 use crate::strings::{read_bytes, read_str, write_str};
@@ -195,7 +196,7 @@ pub extern "C" fn grip_process_request() {
 pub unsafe extern "C" fn grip_body_from_string(amx: *const c_void, str: *const c_char) -> Cell {
     native(amx, 0, || {
         let bytes = unsafe { read_bytes(str, "Body string") }?.to_vec();
-        with_state(|s| Ok(s.bodies.insert(bytes)))
+        with_state(|s| Ok(s.bodies.insert(Body::Bytes(bytes))))
     })
 }
 
@@ -212,7 +213,25 @@ pub extern "C" fn grip_body_from_json(
             pretty,
             recursion_limit(recursion_limit_)?,
         )?;
-        with_state(|s| Ok(s.bodies.insert(text.into_bytes())))
+        with_state(|s| Ok(s.bodies.insert(Body::Bytes(text.into_bytes()))))
+    })
+}
+
+/// A body read from a file when the request is sent, streamed rather than
+/// loaded into memory. The file must exist now; if it is gone or unreadable
+/// by the time the request runs, the request fails with that error.
+///
+/// # Safety
+/// `file` must be a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn grip_body_from_file(amx: *const c_void, file: *const c_char) -> Cell {
+    native(amx, 0, || {
+        let path = unsafe { read_str(file, "File path") }?;
+        let meta = std::fs::metadata(&path).map_err(|e| format!("Can't read {path}: {e}"))?;
+        if !meta.is_file() {
+            return Err(format!("{path} is not a file"));
+        }
+        with_state(|s| Ok(s.bodies.insert(Body::File(PathBuf::from(path)))))
     })
 }
 
@@ -244,60 +263,137 @@ pub unsafe extern "C" fn grip_request(
     options: Cell,
     user_data: Cell,
 ) -> Cell {
-    native(amx, 0, || {
-        let handler = handler.ok_or("Request handler is null")?;
-        let method = match request_type {
-            0 => Method::GET,
-            1 => Method::POST,
-            2 => Method::PUT,
-            3 => Method::DELETE,
-            t => return Err(format!("Invalid request type {t}")),
-        };
-        let uri = unsafe { read_str(uri, "URI") }?;
-        let url = reqwest::Url::parse(&uri).map_err(|e| format!("Invalid URI `{uri}`: {e}"))?;
-        if !matches!(url.scheme(), "http" | "https") {
-            return Err(format!(
-                "Unsupported URI scheme in `{uri}`: use http or https"
-            ));
-        }
+    native(amx, 0, || unsafe {
+        start_request(
+            forward,
+            uri,
+            body,
+            request_type,
+            None,
+            handler,
+            options,
+            user_data,
+        )
+    })
+}
 
-        with_state(|s| {
-            let body = match body {
-                EMPTY_HANDLE => Vec::new(),
-                h => s
-                    .bodies
-                    .get(h)
-                    .cloned()
-                    .ok_or_else(|| format!("Invalid body handle {h}"))?,
-            };
-            let options = match options {
-                EMPTY_HANDLE => RequestOptions::default(),
-                h => s
-                    .options
-                    .get(h)
-                    .cloned()
-                    .ok_or_else(|| format!("Invalid options handle {h}"))?,
-            };
-            let spec = RequestSpec {
-                method,
-                url,
-                body,
-                headers: options.headers,
-                timeout: options.timeout,
-            };
-            let id = s.add_request(forward, user_data, handler);
-            let generation = s.generation;
-            match state::with_engine(|e| e.submit(id, generation, spec)) {
-                Ok(cancel) => {
-                    s.set_cancel_handle(id, cancel);
-                    Ok(id)
-                }
-                Err(e) => {
-                    s.remove_request(id);
-                    Err(e)
-                }
+/// Like [`grip_request`], but a successful (2xx) response body is streamed
+/// into `file` instead of being kept in memory. The file is written under a
+/// temporary name next to it and renamed into place once complete, so it is
+/// never left half-written. Other statuses leave the file alone and keep the
+/// body in memory, so the handler can read the server's error message.
+///
+/// # Safety
+/// `uri` and `file` must be NUL-terminated strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn grip_request_to_file(
+    amx: *const c_void,
+    forward: Cell,
+    uri: *const c_char,
+    body: Cell,
+    request_type: Cell,
+    file: *const c_char,
+    handler: Option<extern "C" fn(forward: Cell, user_data: Cell)>,
+    options: Cell,
+    user_data: Cell,
+) -> Cell {
+    native(amx, 0, || {
+        let path = PathBuf::from(unsafe { read_str(file, "File path") }?);
+        if path.as_os_str().is_empty() {
+            return Err("File path is empty".to_owned());
+        }
+        if path.is_dir() {
+            return Err(format!("{} is a directory", path.display()));
+        }
+        let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+        if let Some(dir) = parent {
+            if !dir.is_dir() {
+                return Err(format!(
+                    "Can't save to {}: folder {} does not exist",
+                    path.display(),
+                    dir.display()
+                ));
             }
-        })
+        }
+        unsafe {
+            start_request(
+                forward,
+                uri,
+                body,
+                request_type,
+                Some(path),
+                handler,
+                options,
+                user_data,
+            )
+        }
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn start_request(
+    forward: Cell,
+    uri: *const c_char,
+    body: Cell,
+    request_type: Cell,
+    save_to: Option<PathBuf>,
+    handler: Option<extern "C" fn(forward: Cell, user_data: Cell)>,
+    options: Cell,
+    user_data: Cell,
+) -> NativeResult<Cell> {
+    let handler = handler.ok_or("Request handler is null")?;
+    let method = match request_type {
+        0 => Method::GET,
+        1 => Method::POST,
+        2 => Method::PUT,
+        3 => Method::DELETE,
+        t => return Err(format!("Invalid request type {t}")),
+    };
+    let uri = unsafe { read_str(uri, "URI") }?;
+    let url = reqwest::Url::parse(&uri).map_err(|e| format!("Invalid URI `{uri}`: {e}"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(format!(
+            "Unsupported URI scheme in `{uri}`: use http or https"
+        ));
+    }
+
+    with_state(|s| {
+        let body = match body {
+            EMPTY_HANDLE => Body::empty(),
+            h => s
+                .bodies
+                .get(h)
+                .cloned()
+                .ok_or_else(|| format!("Invalid body handle {h}"))?,
+        };
+        let options = match options {
+            EMPTY_HANDLE => RequestOptions::default(),
+            h => s
+                .options
+                .get(h)
+                .cloned()
+                .ok_or_else(|| format!("Invalid options handle {h}"))?,
+        };
+        let spec = RequestSpec {
+            method,
+            url,
+            body,
+            headers: options.headers,
+            timeout: options.timeout,
+            save_to,
+        };
+        let id = s.add_request(forward, user_data, handler);
+        let generation = s.generation;
+        match state::with_engine(|e| e.submit(id, generation, spec)) {
+            Ok(cancel) => {
+                s.set_cancel_handle(id, cancel);
+                Ok(id)
+            }
+            Err(e) => {
+                s.remove_request(id);
+                Err(e)
+            }
+        }
     })
 }
 
